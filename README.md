@@ -23,4 +23,13 @@ The demo converts a stereo 48 kHz fixture to 44.1 kHz in uneven chunks, flushes 
 - Snapshots store rate, rational position, kernel specification, channel planes, committed range, output count and lifecycle phase. The bundled v1 fixture is migrated by supplying the historical kernel specification explicitly.
 - Kernel taps are odd. This keeps the center and tail ownership unambiguous. Rates and allocation-related sizes are validated before state is accepted.
 
+## Finite loop segments
+
+`loop.hpp` repeats a whole-frame interval `[first_frame, first_frame + frame_count)` of an input block for a chosen number of rounds without materializing the concatenation.
+
+- `LoopSource` is a virtual view: every virtual frame maps back to a real input frame through `first_frame + (offset % frame_count)`. A filter window that straddles a round boundary therefore convolves real samples from both adjacent rounds. Out-of-interval samples of the original recording and boundary zero padding can never enter a junction; only the global head and tail use the engine's normal padding.
+- `transcode_loop` runs a one-shot conversion over arbitrary cyclic push/pull slice sizes. Its output is bit-identical to concatenating the interval first and transcoding the joined block in a single stream.
+- `LoopTranscoder` is the stateful driver. It feeds rounds on demand, permits `change_output_rate` mid-loop without resetting the rational position, snapshots the delivery cursor together with the full stream state (`encode_loop_state` / `decode_loop_state`), and can resume on a new instance without duplicate or missing frames. It flushes exactly once, after the final round; an early flush request is rejected while rounds are still pending.
+
+
 This project is an audio computation engine, not a player. It does not open an audio device, reorder network packets, estimate a wall clock or provide a graphical interface.

@@ -10,6 +10,7 @@ add_library(rationalclock
   src/filter/kernel.cpp
   src/buffer/audio_buffer.cpp
   src/resample/resampler.cpp
+  src/loop/loop.cpp
   src/codec/wav.cpp
   src/codec/state.cpp
   src/reference/slow_reference.cpp

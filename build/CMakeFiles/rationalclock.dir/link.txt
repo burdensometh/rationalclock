@@ -1,0 +1,2 @@
+/usr/bin/ar qc librationalclock.a CMakeFiles/rationalclock.dir/src/timeline/timeline.cpp.o CMakeFiles/rationalclock.dir/src/filter/kernel.cpp.o CMakeFiles/rationalclock.dir/src/buffer/audio_buffer.cpp.o CMakeFiles/rationalclock.dir/src/resample/resampler.cpp.o CMakeFiles/rationalclock.dir/src/loop/loop.cpp.o CMakeFiles/rationalclock.dir/src/codec/wav.cpp.o CMakeFiles/rationalclock.dir/src/codec/state.cpp.o CMakeFiles/rationalclock.dir/src/reference/slow_reference.cpp.o
+/usr/bin/ranlib librationalclock.a

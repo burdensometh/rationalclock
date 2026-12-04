@@ -1,0 +1,33 @@
+Start testing: Dec 04 03:39 UTC
+----------------------------------------------------------
+1/1 Testing: rationalclock_tests
+1/1 Test: rationalclock_tests
+Command: "/workspace/RC-N22/build/rationalclock_tests"
+Directory: /workspace/RC-N22/build
+"rationalclock_tests" start time: Dec 04 03:39 UTC
+Output:
+----------------------------------------------------------
+ok chunk_reference
+ok layout_equivalence
+ok snapshot_resume
+ok flush_idempotent
+ok rate_switch_continuity
+ok v1_migration
+ok wav_roundtrip
+ok spectrum_alias
+ok errors
+ok loop_sharding_equivalence
+ok loop_junction_continuity
+ok loop_snapshot_reopen
+ok loop_rate_switch
+ok loop_errors
+14 tests passed
+<end of output>
+Test time =   0.08 sec
+----------------------------------------------------------
+Test Passed.
+"rationalclock_tests" end time: Dec 04 03:39 UTC
+"rationalclock_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 04 03:39 UTC
