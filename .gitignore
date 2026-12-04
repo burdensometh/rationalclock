@@ -1,0 +1,7 @@
+build/
+*.o
+*.obj
+*.wav
+*.rcp
+*.rcp.tmp
+rationalclock-test.wav

@@ -12,6 +12,7 @@ add_library(rationalclock
   src/resample/resampler.cpp
   src/codec/wav.cpp
   src/codec/state.cpp
+  src/codec/export_session.cpp
   src/reference/slow_reference.cpp
 )
 target_include_directories(rationalclock PUBLIC include)
