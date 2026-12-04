@@ -1,0 +1,1 @@
+/usr/bin/c++ -fsanitize=address,undefined -fno-sanitize-recover=all -g CMakeFiles/rationalclock_tests.dir/tests/test_main.cpp.o -o rationalclock_tests  librationalclock.a 

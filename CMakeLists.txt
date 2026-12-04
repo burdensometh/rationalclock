@@ -25,3 +25,6 @@ add_executable(rationalclock_tests tests/test_main.cpp)
 target_link_libraries(rationalclock_tests PRIVATE rationalclock)
 add_test(NAME rationalclock_tests COMMAND rationalclock_tests)
 
+add_executable(rationalclock_bench tests/bench_main.cpp)
+target_link_libraries(rationalclock_bench PRIVATE rationalclock)
+

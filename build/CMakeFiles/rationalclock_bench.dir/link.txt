@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG CMakeFiles/rationalclock_bench.dir/tests/bench_main.cpp.o -o rationalclock_bench  librationalclock.a 

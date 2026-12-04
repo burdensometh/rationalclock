@@ -62,6 +62,36 @@ float AudioBuffer::sample(std::int64_t frame, std::uint32_t channel) const {
   return planes_[channel][static_cast<std::size_t>(frame - base_frame_)];
 }
 
+void AudioBuffer::gather_window(std::int64_t start_frame, std::size_t length,
+                                std::uint32_t channel, float* out) const {
+  if (channel >= channels_) throw Error("buffer channel index out of range");
+  if (length == 0) return;
+  const std::int64_t first = start_frame;
+  const std::int64_t last_exclusive = start_frame + static_cast<std::int64_t>(length);
+  const std::int64_t base = base_frame_;
+  const std::int64_t end = end_frame();
+  const auto& plane = planes_[channel];
+  std::size_t out_at = 0;
+  // Leading region before the resident range: zero-filled, as sample() would.
+  if (first < base) {
+    const std::int64_t lead = std::min(last_exclusive, base) - first;
+    for (std::int64_t i = 0; i < lead; ++i) out[out_at++] = 0.0f;
+  }
+  // Resident region: one contiguous deque range without per-frame branches.
+  const std::int64_t copy_first = std::max(first, base);
+  const std::int64_t copy_last = std::min(last_exclusive, end);
+  if (copy_last > copy_first) {
+    const auto src_offset = static_cast<std::size_t>(copy_first - base);
+    const auto count = static_cast<std::size_t>(copy_last - copy_first);
+    std::copy(plane.begin() + static_cast<std::ptrdiff_t>(src_offset),
+              plane.begin() + static_cast<std::ptrdiff_t>(src_offset + count),
+              out + out_at);
+    out_at += count;
+  }
+  // Trailing region beyond committed input: zero-filled tail support.
+  while (out_at < length) out[out_at++] = 0.0f;
+}
+
 void AudioBuffer::discard_before(std::int64_t frame) {
   if (frame <= base_frame_) return;
   const auto count = std::min<std::uint64_t>(static_cast<std::uint64_t>(frame - base_frame_), resident_frames());

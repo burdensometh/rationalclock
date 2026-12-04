@@ -1,0 +1,34 @@
+Start testing: Dec 04 03:00 UTC
+----------------------------------------------------------
+1/1 Testing: rationalclock_tests
+1/1 Test: rationalclock_tests
+Command: "/workspace/70-rationalclock-09/build/rationalclock_tests"
+Directory: /workspace/70-rationalclock-09/build
+"rationalclock_tests" start time: Dec 04 03:00 UTC
+Output:
+----------------------------------------------------------
+ok chunk_reference
+ok layout_equivalence
+ok snapshot_resume
+ok flush_idempotent
+ok rate_switch_continuity
+ok v1_migration
+ok wav_roundtrip
+ok spectrum_alias
+ok errors
+ok batch_matches_scalar_8ch
+ok batch_channel_isolation
+ok gather_window_zero_padding
+ok small_block_scalar_fallback
+ok batch_rate_switch
+ok batch_snapshot_resume
+15 tests passed
+<end of output>
+Test time =   0.07 sec
+----------------------------------------------------------
+Test Passed.
+"rationalclock_tests" end time: Dec 04 03:00 UTC
+"rationalclock_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 04 03:00 UTC

@@ -14,6 +14,11 @@ public:
 
   void append(const AudioBlock& block);
   float sample(std::int64_t frame, std::uint32_t channel) const;
+  // Copies `length` samples starting at `start_frame` for one channel into
+  // `out` (contiguous). Frames outside the committed range are written as
+  // zero, matching sample() exactly; no data structure is copied otherwise.
+  void gather_window(std::int64_t start_frame, std::size_t length,
+                     std::uint32_t channel, float* out) const;
   void discard_before(std::int64_t frame);
   std::uint32_t channels() const { return channels_; }
   std::int64_t base_frame() const { return base_frame_; }

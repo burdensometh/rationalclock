@@ -33,8 +33,18 @@ private:
   Metrics metrics_;
 
   bool can_emit() const;
+  bool position_emittable(const Position& position) const;
   float convolve(const Position& position, std::uint32_t channel);
+  // Batched polyphase fast path. Schedules each output frame's phase and
+  // input window exactly once, reusing that schedule across every channel
+  // while keeping per-channel sample storage separate. Returns false without
+  // mutating any stream state when the runtime selection criteria are not
+  // met, so pull() can fall back to the scalar path with the same output
+  // count. batch_window_ holds at most taps*channels floats.
+  bool pull_fast_path(std::size_t max_frames, std::vector<float>& out);
   void release_history();
+
+  std::vector<float> batch_window_; // taps*channels, lazily allocated
 };
 
 } // namespace rationalclock
