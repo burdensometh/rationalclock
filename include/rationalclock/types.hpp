@@ -52,6 +52,12 @@ struct TimelineState {
   std::uint64_t output_count{0};
 };
 
+struct PendingRate {
+  std::uint64_t target_emitted{0}; // output count at whose boundary the switch applies
+  std::uint32_t output_hz{0};
+  std::uint32_t support_half{0};
+};
+
 struct BufferState {
   std::uint32_t channels{0};
   std::int64_t base_frame{0};
@@ -67,6 +73,8 @@ struct StreamState {
   StreamPhase phase{StreamPhase::Accepting};
   std::uint64_t emitted_frames{0};
   std::uint64_t rate_generation{0};
+  std::int64_t release_watermark{0};
+  std::vector<PendingRate> pending_rates;
 };
 
 struct Metrics {

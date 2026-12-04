@@ -34,6 +34,14 @@ template<class T> T number(const std::map<std::string,std::string>& v, const std
   if (!in || in.peek() != EOF) throw Error("invalid state number: " + key);
   return out;
 }
+template<class T> T optional_number(const std::map<std::string,std::string>& v,
+                                    const std::string& key, T fallback) {
+  auto it = v.find(key);
+  if (it == v.end()) return fallback;
+  std::istringstream in(it->second); T out{}; in >> out;
+  if (!in || in.peek() != EOF) throw Error("invalid state number: " + key);
+  return out;
+}
 std::vector<float> floats(const std::string& text) {
   std::vector<float> out; std::istringstream in(text); std::string part;
   while (std::getline(in, part, ',')) { if (part.empty()) continue; std::istringstream p(part); float v; p >> v; if (!p || p.peek()!=EOF) throw Error("invalid state sample"); out.push_back(v); }
@@ -61,6 +69,12 @@ std::string encode_state_v2(const StreamState& s) {
   out << "window=" << (s.kernel.window == WindowKind::Hann ? "hann" : "blackman") << '\n';
   out << "phase=" << phase_name(s.phase) << "\nemitted_frames=" << s.emitted_frames << '\n';
   out << "rate_generation=" << s.rate_generation << '\n';
+  out << "release_watermark=" << s.release_watermark << '\n';
+  out << "pending_rates=" << s.pending_rates.size() << '\n';
+  for (std::size_t i = 0; i < s.pending_rates.size(); ++i)
+    out << "pending" << i << '=' << s.pending_rates[i].target_emitted << ','
+        << s.pending_rates[i].output_hz << ','
+        << s.pending_rates[i].support_half << '\n';
   for (std::uint32_t c=0;c<s.buffer.channels;++c) out << "plane" << c << '=' << join(s.buffer.planes[c]) << '\n';
   return out.str();
 }
@@ -83,10 +97,32 @@ StreamState decode_state(const std::string& text, const KernelSpec& v1_kernel) {
     s.kernel.window=w->second=="hann"?WindowKind::Hann:WindowKind::Blackman;
     auto p=v.find("phase"); if(p==v.end()) throw Error("state missing phase"); s.phase=parse_phase(p->second);
     s.emitted_frames=number<std::uint64_t>(v,"emitted_frames"); s.rate_generation=number<std::uint64_t>(v,"rate_generation");
+    // Older v2 snapshots predate the release watermark: recover conservatively.
+    s.release_watermark=optional_number<std::int64_t>(v,"release_watermark",s.buffer.base_frame);
+    const auto pending_count=optional_number<std::uint64_t>(v,"pending_rates",0);
+    for(std::uint64_t i=0;i<pending_count;++i){
+      auto it=v.find("pending"+std::to_string(i));
+      if(it==v.end()) throw Error("state missing queued rate entry");
+      auto parts=floats(it->second);
+      if(parts.size()==2){
+        // Pre-boundary snapshots stored only output_hz and support_half; place
+        // the legacy entries on consecutive upcoming output boundaries.
+        s.pending_rates.push_back(PendingRate{s.emitted_frames+i+1,
+                                              static_cast<std::uint32_t>(parts[0]),
+                                              static_cast<std::uint32_t>(parts[1])});
+      } else if(parts.size()==3){
+        s.pending_rates.push_back(PendingRate{static_cast<std::uint64_t>(parts[0]),
+                                              static_cast<std::uint32_t>(parts[1]),
+                                              static_cast<std::uint32_t>(parts[2])});
+      } else throw Error("queued rate entry must hold target, output_hz and support_half");
+    }
     for(std::uint32_t c=0;c<s.buffer.channels;++c){auto it=v.find("plane"+std::to_string(c));if(it==v.end())throw Error("state missing channel plane");s.buffer.planes[c]=floats(it->second);}
   } else if (version == 1) {
     v1_kernel.validate(); s.kernel=v1_kernel; s.phase=StreamPhase::Accepting;
     s.emitted_frames=s.timeline.output_count; s.rate_generation=0;
+    // No queued switches and no watermark existed in v1: nothing is reclaimable
+    // beyond what the resident history already dropped.
+    s.release_watermark=s.buffer.base_frame; s.pending_rates.clear();
     auto it=v.find("interleaved"); if(it==v.end()) throw Error("v1 state missing interleaved history");
     auto data=floats(it->second); if(data.size()%s.buffer.channels) throw Error("v1 history has partial frame");
     const auto frames=data.size()/s.buffer.channels;
@@ -96,6 +132,13 @@ StreamState decode_state(const std::string& text, const KernelSpec& v1_kernel) {
   for(const auto& p:s.buffer.planes) if(p.size()!=resident) throw Error("state planes differ in size");
   if(s.buffer.base_frame<0 || static_cast<std::uint64_t>(s.buffer.base_frame)+resident!=s.buffer.committed_frames) throw Error("state buffer range mismatch");
   if(s.emitted_frames!=s.timeline.output_count) throw Error("state emitted count mismatch");
+  if(s.release_watermark<s.buffer.base_frame ||
+     static_cast<std::uint64_t>(s.release_watermark)>s.buffer.committed_frames)
+    throw Error("state release watermark outside committed range");
+  for(const auto& pending:s.pending_rates){
+    if(pending.output_hz==0 || pending.support_half==0 || pending.target_emitted==0)
+      throw Error("invalid queued rate entry");
+  }
   return s;
 }
 
