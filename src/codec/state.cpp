@@ -39,6 +39,20 @@ std::vector<float> floats(const std::string& text) {
   while (std::getline(in, part, ',')) { if (part.empty()) continue; std::istringstream p(part); float v; p >> v; if (!p || p.peek()!=EOF) throw Error("invalid state sample"); out.push_back(v); }
   return out;
 }
+RateScheduleEntry schedule_entry(const std::string& text) {
+  const auto colon = text.find(':');
+  if (colon == std::string::npos || colon == 0 || colon + 1 >= text.size())
+    throw Error("invalid rate schedule entry: " + text);
+  RateScheduleEntry e;
+  std::istringstream a(text.substr(0, colon));
+  a >> e.at_output;
+  if (!a || a.peek() != EOF) throw Error("invalid schedule output ordinal: " + text);
+  std::istringstream b(text.substr(colon + 1));
+  b >> e.output_hz;
+  if (!b || b.peek() != EOF) throw Error("invalid schedule output rate: " + text);
+  e.validate();
+  return e;
+}
 std::string join(const std::vector<float>& values) {
   std::ostringstream out; out << std::setprecision(9);
   for (std::size_t i=0;i<values.size();++i) { if(i) out << ','; out << values[i]; }
@@ -50,6 +64,10 @@ std::string encode_state_v2(const StreamState& s) {
   if (s.version != 2) throw Error("only v2 state can be encoded");
   s.timeline.rate.validate(); s.kernel.validate();
   if (s.buffer.channels == 0 || s.buffer.planes.size() != s.buffer.channels) throw Error("invalid state buffer");
+  for (const auto& e : s.rate_schedule) e.validate();
+  for (std::size_t i = 1; i < s.rate_schedule.size(); ++i)
+    if (s.rate_schedule[i - 1].at_output == s.rate_schedule[i].at_output)
+      throw Error("state schedule contains duplicate output ordinal");
   std::ostringstream out;
   out << "RATIONALCLOCK_STATE\nversion=2\n";
   out << "input_hz=" << s.timeline.rate.input_hz << "\noutput_hz=" << s.timeline.rate.output_hz << '\n';
@@ -61,6 +79,10 @@ std::string encode_state_v2(const StreamState& s) {
   out << "window=" << (s.kernel.window == WindowKind::Hann ? "hann" : "blackman") << '\n';
   out << "phase=" << phase_name(s.phase) << "\nemitted_frames=" << s.emitted_frames << '\n';
   out << "rate_generation=" << s.rate_generation << '\n';
+  out << "rate_schedule_count=" << s.rate_schedule.size() << '\n';
+  for (std::size_t i = 0; i < s.rate_schedule.size(); ++i)
+    out << "rate_schedule_" << i << '=' << s.rate_schedule[i].at_output << ':'
+        << s.rate_schedule[i].output_hz << '\n';
   for (std::uint32_t c=0;c<s.buffer.channels;++c) out << "plane" << c << '=' << join(s.buffer.planes[c]) << '\n';
   return out.str();
 }
@@ -83,6 +105,20 @@ StreamState decode_state(const std::string& text, const KernelSpec& v1_kernel) {
     s.kernel.window=w->second=="hann"?WindowKind::Hann:WindowKind::Blackman;
     auto p=v.find("phase"); if(p==v.end()) throw Error("state missing phase"); s.phase=parse_phase(p->second);
     s.emitted_frames=number<std::uint64_t>(v,"emitted_frames"); s.rate_generation=number<std::uint64_t>(v,"rate_generation");
+    if (auto count_it = v.find("rate_schedule_count"); count_it != v.end()) {
+      const auto count = number<std::uint64_t>(v, "rate_schedule_count");
+      for (std::uint64_t i = 0; i < count; ++i) {
+        const auto key = "rate_schedule_" + std::to_string(i);
+        auto it = v.find(key);
+        if (it == v.end()) throw Error("state missing schedule entry: " + key);
+        auto entry = schedule_entry(it->second);
+        if (!s.rate_schedule.empty() && entry.at_output <= s.rate_schedule.back().at_output)
+          throw Error("state rate schedule ordinals must be strictly increasing");
+        if (entry.at_output < s.emitted_frames)
+          throw Error("state rate schedule contains an already delivered boundary");
+        s.rate_schedule.push_back(entry);
+      }
+    }
     for(std::uint32_t c=0;c<s.buffer.channels;++c){auto it=v.find("plane"+std::to_string(c));if(it==v.end())throw Error("state missing channel plane");s.buffer.planes[c]=floats(it->second);}
   } else if (version == 1) {
     v1_kernel.validate(); s.kernel=v1_kernel; s.phase=StreamPhase::Accepting;

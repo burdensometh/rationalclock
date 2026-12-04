@@ -8,12 +8,20 @@ Resampler::Resampler(std::uint32_t channels, Rate rate, KernelSpec spec)
 
 Resampler::Resampler(const StreamState& state)
     : timeline_(state.timeline), kernel_(state.kernel, state.timeline.rate),
-      buffer_(state.buffer), phase_(state.phase), emitted_frames_(state.emitted_frames),
-      rate_generation_(state.rate_generation) {
+      buffer_(state.buffer), schedule_(state.rate_schedule), phase_(state.phase),
+      emitted_frames_(state.emitted_frames), rate_generation_(state.rate_generation) {
   if (state.version != 2) throw Error("resampler requires migrated state version 2");
   if (emitted_frames_ != timeline_.output_count()) throw Error("state output counters disagree");
+  // The plan is validated while adopting it (unique, ordered ordinals and
+  // positive rates); a boundary already behind the delivered count would
+  // have fired and must not survive in the pending plan.
+  for (const auto& e : state.rate_schedule) {
+    if (e.at_output < emitted_frames_)
+      throw Error("state schedule contains an already delivered boundary");
+  }
   metrics_.accepted_input_frames = buffer_.committed_frames();
   metrics_.emitted_output_frames = emitted_frames_;
+  metrics_.rate_changes = rate_generation_;
   metrics_.flushed = phase_ != StreamPhase::Accepting;
 }
 
@@ -59,6 +67,11 @@ AudioBlock Resampler::pull(std::size_t max_frames) {
   out.reserve(max_frames * buffer_.channels());
   std::size_t made = 0;
   while (made < max_frames && can_emit()) {
+    // The ordinal of the frame about to be produced equals the number of
+    // frames already delivered. A boundary at this ordinal is applied before
+    // convolution, so the boundary sample is the first sample of the new
+    // generation; the position itself was reached with the old step.
+    fire_due_schedule();
     const auto p = timeline_.position();
     for (std::uint32_t c = 0; c < buffer_.channels(); ++c) out.push_back(convolve(p, c));
     timeline_.advance();
@@ -69,6 +82,42 @@ AudioBlock Resampler::pull(std::size_t max_frames) {
   metrics_.emitted_output_frames = emitted_frames_;
   return AudioBlock::interleaved(buffer_.channels(), std::move(out));
 }
+
+void Resampler::fire_due_schedule() {
+  const auto* entry = schedule_.due_at(emitted_frames_);
+  if (entry == nullptr) return;
+  const std::uint32_t target_hz = entry->output_hz;
+  // Remove first: the boundary must never be processed again, including
+  // across snapshot/restore cycles (only pending entries are serialized).
+  schedule_.erase_at(entry->at_output);
+  timeline_.switch_output_rate(target_hz);
+  kernel_ = PolyphaseKernel(kernel_.spec(), timeline_.rate());
+  ++rate_generation_;
+  ++metrics_.rate_changes;
+}
+
+void Resampler::schedule_rate_change(std::uint64_t at_output, std::uint32_t output_hz) {
+  if (phase_ != StreamPhase::Accepting)
+    throw Error("cannot schedule rate changes after flushing begins");
+  RateScheduleEntry entry{at_output, output_hz};
+  entry.validate();
+  if (at_output < emitted_frames_)
+    throw Error("cannot schedule a rate change at an output ordinal already delivered");
+  schedule_.add(entry);
+}
+
+void Resampler::schedule_rate_changes(const std::vector<RateScheduleEntry>& entries) {
+  for (const auto& entry : entries)
+    schedule_rate_change(entry.at_output, entry.output_hz);
+}
+
+bool Resampler::cancel_rate_change(std::uint64_t at_output) {
+  // Pure plan mutation: the active timeline position/rate/kernel and the
+  // applied generation are deliberately left untouched.
+  return schedule_.cancel(at_output);
+}
+
+void Resampler::cancel_all_rate_changes() { schedule_.clear(); }
 
 void Resampler::change_output_rate(std::uint32_t output_hz) {
   if (phase_ != StreamPhase::Accepting) throw Error("cannot change rate after flushing begins");
@@ -85,8 +134,16 @@ void Resampler::begin_flush() {
 }
 
 StreamState Resampler::snapshot() const {
-  return StreamState{2, timeline_.snapshot(), kernel_.spec(), buffer_.snapshot(),
-                     phase_, emitted_frames_, rate_generation_};
+  StreamState state;
+  state.version = 2;
+  state.timeline = timeline_.snapshot();
+  state.kernel = kernel_.spec();
+  state.buffer = buffer_.snapshot();
+  state.phase = phase_;
+  state.emitted_frames = emitted_frames_;
+  state.rate_generation = rate_generation_;
+  state.rate_schedule = schedule_.entries();
+  return state;
 }
 
 } // namespace rationalclock

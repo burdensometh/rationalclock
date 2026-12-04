@@ -3,6 +3,7 @@
 #include <limits>
 #include <numeric>
 #include <sstream>
+#include <utility>
 
 namespace rationalclock {
 
@@ -13,6 +14,79 @@ void Rate::validate() const {
 
 std::string Rate::text() const {
   return std::to_string(input_hz) + "->" + std::to_string(output_hz);
+}
+
+void RateScheduleEntry::validate() const {
+  if (output_hz == 0 || output_hz > 768000)
+    throw Error("scheduled output rate must be within 1..768000 Hz");
+}
+
+RateSchedule::RateSchedule(std::vector<RateScheduleEntry> entries) {
+  adopt(std::move(entries));
+}
+
+void RateSchedule::add(RateScheduleEntry entry) {
+  entry.validate();
+  auto it = std::lower_bound(entries_.begin(), entries_.end(), entry.at_output,
+                             [](const RateScheduleEntry& e, std::uint64_t ordinal) {
+                               return e.at_output < ordinal;
+                             });
+  if (it != entries_.end() && it->at_output == entry.at_output)
+    throw Error("a rate change is already scheduled at output ordinal " +
+                std::to_string(entry.at_output));
+  entries_.insert(it, entry);
+}
+
+void RateSchedule::adopt(std::vector<RateScheduleEntry> entries) {
+  for (const auto& e : entries) e.validate();
+  std::sort(entries.begin(), entries.end(),
+            [](const RateScheduleEntry& a, const RateScheduleEntry& b) {
+              return a.at_output < b.at_output;
+            });
+  for (std::size_t i = 1; i < entries.size(); ++i)
+    if (entries[i - 1].at_output == entries[i].at_output)
+      throw Error("rate schedule contains duplicate output ordinal");
+  entries_ = std::move(entries);
+}
+
+bool RateSchedule::cancel(std::uint64_t at_output) {
+  auto it = std::find_if(entries_.begin(), entries_.end(),
+                         [at_output](const RateScheduleEntry& e) {
+                           return e.at_output == at_output;
+                         });
+  if (it == entries_.end()) return false;
+  entries_.erase(it);
+  return true;
+}
+
+void RateSchedule::clear() { entries_.clear(); }
+
+bool RateSchedule::empty() const { return entries_.empty(); }
+
+std::size_t RateSchedule::size() const { return entries_.size(); }
+
+bool RateSchedule::contains(std::uint64_t at_output) const {
+  return std::any_of(entries_.begin(), entries_.end(),
+                     [at_output](const RateScheduleEntry& e) {
+                       return e.at_output == at_output;
+                     });
+}
+
+const RateScheduleEntry* RateSchedule::due_at(std::uint64_t output_count) const {
+  auto it = std::lower_bound(entries_.begin(), entries_.end(), output_count,
+                             [](const RateScheduleEntry& e, std::uint64_t ordinal) {
+                               return e.at_output < ordinal;
+                             });
+  if (it != entries_.end() && it->at_output == output_count) return &*it;
+  return nullptr;
+}
+
+void RateSchedule::erase_at(std::uint64_t at_output) {
+  auto it = std::find_if(entries_.begin(), entries_.end(),
+                         [at_output](const RateScheduleEntry& e) {
+                           return e.at_output == at_output;
+                         });
+  if (it != entries_.end()) entries_.erase(it);
 }
 
 double Position::fraction() const {

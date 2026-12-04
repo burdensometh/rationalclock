@@ -32,6 +32,21 @@ struct KernelSpec {
   std::string identity() const;
 };
 
+// One pre-arranged output-rate generation boundary.
+//
+// `at_output` is a delivered-output ordinal (0-based frame index): the new
+// output rate becomes active for exactly the output frame carrying that
+// ordinal. Every advance landing on that coordinate still used the previous
+// generation's step, so the boundary sample belongs wholly to the new side
+// and no step is ever blended across a boundary. Ordinals are unique within
+// a schedule; an entry fires at most once and is removed from the pending
+// plan when it fires.
+struct RateScheduleEntry {
+  std::uint64_t at_output{0};
+  std::uint32_t output_hz{0};
+  void validate() const;
+};
+
 struct AudioBlock {
   std::uint32_t channels{0};
   std::uint64_t frames{0};
@@ -67,6 +82,10 @@ struct StreamState {
   StreamPhase phase{StreamPhase::Accepting};
   std::uint64_t emitted_frames{0};
   std::uint64_t rate_generation{0};
+  // Pending (not yet effective) ordinal-keyed rate changes, sorted by
+  // at_output with strictly unique ordinals. Fired boundaries are no longer
+  // listed here; their effect lives in timeline.rate and rate_generation.
+  std::vector<RateScheduleEntry> rate_schedule;
 };
 
 struct Metrics {

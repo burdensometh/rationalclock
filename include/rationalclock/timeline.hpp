@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rationalclock/schedule.hpp"
 #include "rationalclock/types.hpp"
 #include <cstdint>
 
