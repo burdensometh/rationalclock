@@ -1,8 +1,12 @@
 #include "rationalclock/state_codec.hpp"
+#include "rationalclock/output_ledger.hpp"
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <numeric>
 #include <sstream>
+#include <string>
+#include <vector>
 
 namespace rationalclock {
 namespace {
@@ -44,12 +48,46 @@ std::string join(const std::vector<float>& values) {
   for (std::size_t i=0;i<values.size();++i) { if(i) out << ','; out << values[i]; }
   return out.str();
 }
+// Reconstructs the span of already-published frames for snapshots written
+// before the ledger existed.  The current position is the exact rational input
+// coordinate of the next output frame, so walking it back by output_count at
+// the snapshot's rate pair yields the coordinate of output frame zero.
+OutputLedger legacy_ledger(const TimelineState& timeline, const KernelSpec& kernel,
+                           std::uint64_t rate_generation,
+                           std::uint64_t emitted_frames) {
+  OutputLedger ledger;
+  if (emitted_frames == 0) return ledger;
+  using Wide = __int128;
+  Wide start_num = static_cast<Wide>(timeline.position_num) * timeline.rate.output_hz -
+                   static_cast<Wide>(emitted_frames) * timeline.rate.input_hz *
+                       timeline.position_den;
+  Wide start_den = static_cast<Wide>(timeline.position_den) * timeline.rate.output_hz;
+  if (start_num < 0 || start_den <= 0) throw Error("legacy state position precedes zero");
+  std::uint64_t num = static_cast<std::uint64_t>(start_num);
+  std::uint64_t den = static_cast<std::uint64_t>(start_den);
+  const auto g = std::gcd(num, den);
+  if (g > 1) { num /= g; den /= g; }
+  OutputSegment segment;
+  segment.output_begin = 0;
+  segment.output_end = emitted_frames;
+  segment.input_frame = static_cast<std::int64_t>(num / den);
+  segment.input_fraction_num = num % den;
+  segment.input_fraction_den = den;
+  segment.rate_generation = rate_generation;
+  segment.kernel_identity = kernel.identity() + "@" + timeline.rate.text();
+  segment.real_input = true;
+  ledger.book(segment);
+  return ledger;
+}
 }
 
 std::string encode_state_v2(const StreamState& s) {
   if (s.version != 2) throw Error("only v2 state can be encoded");
   s.timeline.rate.validate(); s.kernel.validate();
   if (s.buffer.channels == 0 || s.buffer.planes.size() != s.buffer.channels) throw Error("invalid state buffer");
+  s.ledger.validate();
+  if (s.ledger.total_frames() != s.emitted_frames) throw Error("state ledger disagrees with emitted frames");
+  if (s.emitted_frames != s.timeline.output_count) throw Error("state output counters disagree");
   std::ostringstream out;
   out << "RATIONALCLOCK_STATE\nversion=2\n";
   out << "input_hz=" << s.timeline.rate.input_hz << "\noutput_hz=" << s.timeline.rate.output_hz << '\n';
@@ -61,6 +99,19 @@ std::string encode_state_v2(const StreamState& s) {
   out << "window=" << (s.kernel.window == WindowKind::Hann ? "hann" : "blackman") << '\n';
   out << "phase=" << phase_name(s.phase) << "\nemitted_frames=" << s.emitted_frames << '\n';
   out << "rate_generation=" << s.rate_generation << '\n';
+  out << "ledger_segments=" << s.ledger.size() << '\n';
+  for (std::size_t i = 0; i < s.ledger.size(); ++i) {
+    const auto& seg = s.ledger.segments()[i];
+    const auto prefix = "ledger" + std::to_string(i) + "_";
+    out << prefix << "begin=" << seg.output_begin << '\n';
+    out << prefix << "end=" << seg.output_end << '\n';
+    out << prefix << "input_frame=" << seg.input_frame << '\n';
+    out << prefix << "input_num=" << seg.input_fraction_num << '\n';
+    out << prefix << "input_den=" << seg.input_fraction_den << '\n';
+    out << prefix << "rate_generation=" << seg.rate_generation << '\n';
+    out << prefix << "real=" << (seg.real_input ? 1 : 0) << '\n';
+    out << prefix << "kernel=" << seg.kernel_identity << '\n';
+  }
   for (std::uint32_t c=0;c<s.buffer.channels;++c) out << "plane" << c << '=' << join(s.buffer.planes[c]) << '\n';
   return out.str();
 }
@@ -84,6 +135,26 @@ StreamState decode_state(const std::string& text, const KernelSpec& v1_kernel) {
     auto p=v.find("phase"); if(p==v.end()) throw Error("state missing phase"); s.phase=parse_phase(p->second);
     s.emitted_frames=number<std::uint64_t>(v,"emitted_frames"); s.rate_generation=number<std::uint64_t>(v,"rate_generation");
     for(std::uint32_t c=0;c<s.buffer.channels;++c){auto it=v.find("plane"+std::to_string(c));if(it==v.end())throw Error("state missing channel plane");s.buffer.planes[c]=floats(it->second);}
+    auto segments=v.find("ledger_segments");
+    if(segments==v.end()){
+      s.ledger=legacy_ledger(s.timeline,s.kernel,s.rate_generation,s.emitted_frames);
+    }else{
+      const auto count=number<std::uint64_t>(v,"ledger_segments");
+      for(std::uint64_t i=0;i<count;++i){
+        const auto prefix="ledger"+std::to_string(i)+"_";
+        OutputSegment seg;
+        seg.output_begin=number<std::uint64_t>(v,prefix+"begin");
+        seg.output_end=number<std::uint64_t>(v,prefix+"end");
+        seg.input_frame=number<std::int64_t>(v,prefix+"input_frame");
+        seg.input_fraction_num=number<std::uint64_t>(v,prefix+"input_num");
+        seg.input_fraction_den=number<std::uint64_t>(v,prefix+"input_den");
+        seg.rate_generation=number<std::uint64_t>(v,prefix+"rate_generation");
+        seg.real_input=number<std::uint32_t>(v,prefix+"real")!=0;
+        auto k=v.find(prefix+"kernel"); if(k==v.end()) throw Error("state ledger segment missing kernel identity");
+        seg.kernel_identity=k->second;
+        s.ledger.book(seg);
+      }
+    }
   } else if (version == 1) {
     v1_kernel.validate(); s.kernel=v1_kernel; s.phase=StreamPhase::Accepting;
     s.emitted_frames=s.timeline.output_count; s.rate_generation=0;
@@ -91,11 +162,14 @@ StreamState decode_state(const std::string& text, const KernelSpec& v1_kernel) {
     auto data=floats(it->second); if(data.size()%s.buffer.channels) throw Error("v1 history has partial frame");
     const auto frames=data.size()/s.buffer.channels;
     for(std::size_t f=0;f<frames;++f)for(std::uint32_t c=0;c<s.buffer.channels;++c)s.buffer.planes[c].push_back(data[f*s.buffer.channels+c]);
+    s.ledger=legacy_ledger(s.timeline,s.kernel,s.rate_generation,s.emitted_frames);
   } else throw Error("unsupported state version");
   const auto resident=s.buffer.planes.empty()?0:s.buffer.planes[0].size();
   for(const auto& p:s.buffer.planes) if(p.size()!=resident) throw Error("state planes differ in size");
   if(s.buffer.base_frame<0 || static_cast<std::uint64_t>(s.buffer.base_frame)+resident!=s.buffer.committed_frames) throw Error("state buffer range mismatch");
   if(s.emitted_frames!=s.timeline.output_count) throw Error("state emitted count mismatch");
+  s.ledger.validate();
+  if(s.ledger.total_frames()!=s.emitted_frames) throw Error("state ledger disagrees with emitted frames");
   return s;
 }
 

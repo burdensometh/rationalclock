@@ -2,6 +2,7 @@
 
 #include "rationalclock/audio_buffer.hpp"
 #include "rationalclock/kernel.hpp"
+#include "rationalclock/output_ledger.hpp"
 #include "rationalclock/timeline.hpp"
 #include <cstddef>
 
@@ -22,6 +23,7 @@ public:
   const Metrics& metrics() const { return metrics_; }
   const Timeline& timeline() const { return timeline_; }
   const PolyphaseKernel& kernel() const { return kernel_; }
+  const OutputLedger& ledger() const { return ledger_; }
 
 private:
   Timeline timeline_;
@@ -30,9 +32,11 @@ private:
   StreamPhase phase_{StreamPhase::Accepting};
   std::uint64_t emitted_frames_{0};
   std::uint64_t rate_generation_{0};
+  OutputLedger ledger_;
   Metrics metrics_;
 
   bool can_emit() const;
+  bool frame_uses_real_input(const Position& position) const;
   float convolve(const Position& position, std::uint32_t channel);
   void release_history();
 };

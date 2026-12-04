@@ -51,6 +51,61 @@ void write_wav_pcm16(const std::string& path, std::uint32_t sample_rate,
   if (!out) throw Error("WAV write failed: " + path);
 }
 
+WavHeader wav_header_for(const OutputLedger& ledger, std::uint32_t sample_rate,
+                         std::uint32_t channels) {
+  ledger.validate();
+  if (sample_rate == 0) throw Error("WAV sample rate must be positive");
+  if (channels == 0) throw Error("WAV channel count must be positive");
+  const std::uint64_t frames = ledger.total_frames();
+  const std::uint64_t bytes64 = frames * channels * 2;
+  if (bytes64 > std::numeric_limits<std::uint32_t>::max() - 36)
+    throw Error("WAV exceeds RIFF size limit");
+  WavHeader header;
+  header.sample_rate = sample_rate;
+  header.frames = frames;
+  header.data_bytes = static_cast<std::uint32_t>(bytes64);
+  header.riff_bytes = 36 + header.data_bytes;
+  return header;
+}
+
+void write_wav_pcm16_ledgered(const std::string& path, std::uint32_t sample_rate,
+                              const AudioBlock& audio, const OutputLedger& ledger) {
+  audio.validate();
+  if (audio.layout != Layout::Interleaved) throw Error("WAV writer requires interleaved audio");
+  const WavHeader header = wav_header_for(ledger, sample_rate, audio.channels);
+  if (audio.frames != header.frames)
+    throw Error("WAV payload frame count disagrees with the output ledger");
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out) throw Error("cannot open WAV for writing: " + path);
+  out.write("RIFF", 4); put_u32(out, header.riff_bytes); out.write("WAVE", 4);
+  out.write("fmt ", 4); put_u32(out, 16); put_u16(out, 1);
+  put_u16(out, static_cast<std::uint16_t>(audio.channels)); put_u32(out, sample_rate);
+  put_u32(out, sample_rate * audio.channels * 2); put_u16(out, static_cast<std::uint16_t>(audio.channels * 2));
+  put_u16(out, 16); out.write("data", 4); put_u32(out, header.data_bytes);
+  for (float v : audio.samples) put_u16(out, static_cast<std::uint16_t>(quantize_pcm16(v)));
+  if (!out) throw Error("WAV write failed: " + path);
+}
+
+AudioBlock concatenate_published(std::uint32_t channels,
+                                 const std::vector<AudioBlock>& published,
+                                 const OutputLedger& ledger) {
+  ledger.validate();
+  if (channels == 0) throw Error("published concatenation requires channels");
+  std::vector<float> samples;
+  std::uint64_t expected = 0;
+  for (const auto& block : published) {
+    block.validate();
+    if (block.channels != channels) throw Error("published blocks have mismatched channels");
+    if (block.frames != 0 && expected + block.frames > ledger.total_frames())
+      throw Error("published blocks exceed the output ledger");
+    samples.insert(samples.end(), block.samples.begin(), block.samples.end());
+    expected += block.frames;
+  }
+  if (expected != ledger.total_frames())
+    throw Error("published blocks do not cover the output ledger exactly");
+  return AudioBlock::interleaved(channels, std::move(samples));
+}
+
 WavData read_wav(const std::string& path) {
   std::ifstream in(path, std::ios::binary); if (!in) throw Error("cannot open WAV: " + path);
   if (fourcc(in) != "RIFF") throw Error("WAV must be little-endian RIFF");

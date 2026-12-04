@@ -9,6 +9,7 @@ add_library(rationalclock
   src/timeline/timeline.cpp
   src/filter/kernel.cpp
   src/buffer/audio_buffer.cpp
+  src/resample/output_ledger.cpp
   src/resample/resampler.cpp
   src/codec/wav.cpp
   src/codec/state.cpp

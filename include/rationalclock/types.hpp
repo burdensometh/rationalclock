@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rationalclock/output_ledger.hpp"
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -67,6 +68,7 @@ struct StreamState {
   StreamPhase phase{StreamPhase::Accepting};
   std::uint64_t emitted_frames{0};
   std::uint64_t rate_generation{0};
+  OutputLedger ledger;
 };
 
 struct Metrics {
