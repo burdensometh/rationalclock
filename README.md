@@ -2,7 +2,7 @@
 
 RationalClock is a C++17 streaming sample-rate conversion engine for mono and multichannel audio. It keeps the next output position as an exact rational input-frame coordinate, selects a normalized windowed-sinc polyphase kernel, preserves per-channel history across arbitrary input chunks, and emits a deterministic FIR tail when the caller flushes the stream.
 
-The public API accepts planar or interleaved floating-point blocks. A stream can be snapshotted and resumed without changing its suffix, and its output rate can change without resetting the accumulated input position. The included WAV boundary intentionally supports little-endian PCM16 only; unsupported or malformed formats fail before they can alter stream state. `reference` contains a deliberately slow sample-by-sample path and frequency probes that are separate from the streaming scheduler.
+The public API accepts planar or interleaved floating-point blocks. A stream can be snapshotted and resumed without changing its suffix, and its output rate can change without resetting the accumulated input position. The WAV boundary reads and writes little-endian 16-bit PCM: plain `WAVE_FORMAT_PCM` and multichannel `WAVE_FORMAT_EXTENSIBLE` with a PCM subformat. Valid bits, container bits, channel mask and the PCM subformat GUID are cross-checked, unknown RIFF chunks are skipped without losing later `data` chunks, multiple `data` chunks are concatenated frame by frame, and channel order is preserved. Truncated or non-PCM input fails atomically before any sample reaches the resampler. Legacy mono/stereo writes keep the historical plain PCM16 byte layout; wider blocks automatically use an extensible header. `reference` contains a deliberately slow sample-by-sample path and frequency probes that are separate from the streaming scheduler.
 
 ## Build and run
 
@@ -13,7 +13,7 @@ ctest --test-dir build --output-on-failure
 ./build/rationalclock_demo output.wav
 ```
 
-The demo converts a stereo 48 kHz fixture to 44.1 kHz in uneven chunks, flushes the filter tail, compares every output sample with the slow reference and writes a PCM16 WAV. The first command-line argument selects the output path.
+The demo converts a stereo 48 kHz fixture to 44.1 kHz in uneven chunks, flushes the filter tail, compares every output sample with the slow reference and writes a WAV. The first command-line argument selects the output path.
 
 ## Stream contract
 

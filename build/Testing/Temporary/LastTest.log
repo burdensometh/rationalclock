@@ -1,0 +1,39 @@
+Start testing: Dec 04 02:52 UTC
+----------------------------------------------------------
+1/1 Testing: rationalclock_tests
+1/1 Test: rationalclock_tests
+Command: "/workspace/70-rationalclock-07/build/rationalclock_tests"
+Directory: /workspace/70-rationalclock-07/build
+"rationalclock_tests" start time: Dec 04 02:52 UTC
+Output:
+----------------------------------------------------------
+ok chunk_reference
+ok layout_equivalence
+ok snapshot_resume
+ok flush_idempotent
+ok rate_switch_continuity
+ok v1_migration
+ok wav_roundtrip
+ok wav_ext_multichannel
+ok wav_ext_roundtrip
+ok wav_channel_order
+ok wav_multi_data
+ok wav_data_split
+ok wav_unknown_chunk
+ok wav_truncated
+ok wav_non_pcm
+ok wav_valid_bits
+ok wav_mask_mismatch
+ok wav_writer_mask
+ok spectrum_alias
+ok errors
+20 tests passed
+<end of output>
+Test time =   0.05 sec
+----------------------------------------------------------
+Test Passed.
+"rationalclock_tests" end time: Dec 04 02:52 UTC
+"rationalclock_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 04 02:52 UTC
