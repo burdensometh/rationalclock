@@ -24,5 +24,9 @@ private:
 
 double sinc(double x);
 
+// Named quality tiers map to concrete, validated KernelSpec presets. They are
+// convenience entry points; the transition machinery accepts any KernelSpec.
+KernelSpec quality_tier_spec(QualityTier tier);
+
 } // namespace rationalclock
 

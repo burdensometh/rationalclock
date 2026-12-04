@@ -1,0 +1,7 @@
+/build/
+/build-*/
+*.o
+*.a
+rationalclock-demo.wav
+rationalclock-test.wav
+rationalclock-transition-state.rcs

@@ -90,5 +90,17 @@ double PolyphaseKernel::response(double cycles) const {
 
 std::string PolyphaseKernel::identity() const { return spec_.identity() + "@" + rate_.text(); }
 
+KernelSpec quality_tier_spec(QualityTier tier) {
+  switch (tier) {
+    case QualityTier::Low:
+      return KernelSpec{15, 256, 0.90, WindowKind::Hann};
+    case QualityTier::Standard:
+      return KernelSpec{31, 1024, 0.94, WindowKind::Blackman};
+    case QualityTier::High:
+      return KernelSpec{63, 4096, 0.97, WindowKind::Blackman};
+  }
+  throw Error("unknown quality tier");
+}
+
 } // namespace rationalclock
 
