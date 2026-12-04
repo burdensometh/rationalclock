@@ -56,6 +56,12 @@ struct BufferState {
   std::uint32_t channels{0};
   std::int64_t base_frame{0};
   std::uint64_t committed_frames{0};
+  // Frame-metered capacity of the bounded input buffer; 0 means unbounded.
+  std::uint64_t capacity_frames{0};
+  // Naming-compatibility mirrors of capacity_frames, kept in sync by
+  // AudioBuffer::snapshot() and the state codec.
+  std::uint64_t input_capacity_frames{0};
+  std::uint64_t buffer_capacity{0};
   std::vector<std::vector<float>> planes;
 };
 
@@ -71,11 +77,21 @@ struct StreamState {
 
 struct Metrics {
   std::uint64_t accepted_input_frames{0};
+  std::uint64_t rejected_input_frames{0};
   std::uint64_t emitted_output_frames{0};
   std::uint64_t convolution_samples{0};
   std::uint64_t discarded_input_frames{0};
   std::uint64_t rate_changes{0};
   bool flushed{false};
+};
+
+// Result of a bounded push admission. `admitted_frames` is the number of
+// whole frames (all channels together) stored by the call; `rejected_frames`
+// is the untouched suffix the caller may retry after consumer release.
+struct PushAdmission {
+  std::uint64_t admitted_frames{0};
+  std::uint64_t rejected_frames{0};
+  bool fully_admitted() const { return rejected_frames == 0; }
 };
 
 struct SpectrumPoint {

@@ -56,6 +56,7 @@ std::string encode_state_v2(const StreamState& s) {
   out << "position_num=" << s.timeline.position_num << "\nposition_den=" << s.timeline.position_den << '\n';
   out << "output_count=" << s.timeline.output_count << "\nchannels=" << s.buffer.channels << '\n';
   out << "base_frame=" << s.buffer.base_frame << "\ncommitted_frames=" << s.buffer.committed_frames << '\n';
+  out << "capacity_frames=" << s.buffer.capacity_frames << '\n';
   out << "taps=" << s.kernel.taps << "\nphases=" << s.kernel.phases << '\n';
   out << std::setprecision(17) << "cutoff=" << s.kernel.cutoff << '\n';
   out << "window=" << (s.kernel.window == WindowKind::Hann ? "hann" : "blackman") << '\n';
@@ -75,7 +76,26 @@ StreamState decode_state(const std::string& text, const KernelSpec& v1_kernel) {
   s.timeline.position_num=number<std::uint64_t>(v,"position_num"); s.timeline.position_den=number<std::uint64_t>(v,"position_den");
   s.timeline.output_count=number<std::uint64_t>(v,"output_count");
   s.buffer.channels=number<std::uint32_t>(v,"channels"); s.buffer.base_frame=number<std::int64_t>(v,"base_frame");
-  s.buffer.committed_frames=number<std::uint64_t>(v,"committed_frames"); s.buffer.planes.resize(s.buffer.channels);
+  s.buffer.committed_frames=number<std::uint64_t>(v,"committed_frames");
+  // Newer states record the frame-metered capacity; older v2 snapshots and v1
+  // migrations have no key and restore an unbounded buffer. Accept the several
+  // key spellings used by the bounded-buffer iteration.
+  std::uint64_t capacity = 0;
+  for (const char* key : {"capacity_frames", "input_capacity_frames",
+                          "buffer_capacity_frames", "buffer_capacity",
+                          "max_input_frames", "capacity"}) {
+    auto it = v.find(key);
+    if (it != v.end()) {
+      std::istringstream in(it->second); std::uint64_t parsed = 0; in >> parsed;
+      if (!in || in.peek() != EOF) throw Error("invalid state number: " + std::string(key));
+      capacity = parsed;
+      break;
+    }
+  }
+  s.buffer.capacity_frames = capacity;
+  s.buffer.input_capacity_frames = capacity;
+  s.buffer.buffer_capacity = capacity;
+  s.buffer.planes.resize(s.buffer.channels);
   if (version == 2) {
     s.kernel.taps=number<std::uint32_t>(v,"taps"); s.kernel.phases=number<std::uint32_t>(v,"phases");
     s.kernel.cutoff=number<double>(v,"cutoff");

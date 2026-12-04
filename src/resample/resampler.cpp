@@ -3,8 +3,19 @@
 
 namespace rationalclock {
 
-Resampler::Resampler(std::uint32_t channels, Rate rate, KernelSpec spec)
-    : timeline_(rate), kernel_(spec, rate), buffer_(channels) {}
+namespace {
+// One convolution support window spans exactly `taps` input frames
+// (center - half .. center + half, taps == 2*half + 1).
+std::uint64_t support_window_frames(const KernelSpec& spec) {
+  return static_cast<std::uint64_t>(spec.taps);
+}
+} // namespace
+
+Resampler::Resampler(std::uint32_t channels, Rate rate, KernelSpec spec,
+                     std::uint64_t input_capacity_frames,
+                     std::uint64_t explicit_support_reserve)
+    : timeline_(rate), kernel_(spec, rate), buffer_(channels, input_capacity_frames),
+      explicit_reserve_(explicit_support_reserve) {}
 
 Resampler::Resampler(const StreamState& state)
     : timeline_(state.timeline), kernel_(state.kernel, state.timeline.rate),
@@ -17,10 +28,84 @@ Resampler::Resampler(const StreamState& state)
   metrics_.flushed = phase_ != StreamPhase::Accepting;
 }
 
-void Resampler::push(const AudioBlock& block) {
+std::uint64_t Resampler::support_reserve_frames() const {
+  if (explicit_reserve_ != 0) return explicit_reserve_;
+  // The bounded capacity must keep non-releasable support windows for the
+  // kernel currently in use and for the kernel a pending output-rate switch
+  // installs. Rate switches rebuild the table from the same KernelSpec (only
+  // the anti-alias cutoff changes), so both windows have the same span.
+  const std::uint64_t current = support_window_frames(kernel_.spec());
+  const std::uint64_t pending = current;
+  return current + pending;
+}
+
+std::uint64_t Resampler::admission_room(std::uint64_t block_frames) const {
+  const std::uint64_t capacity = buffer_.capacity_frames();
+  if (capacity == 0) return block_frames; // unbounded input buffer
+  const std::uint64_t used = buffer_.resident_frames();
+  std::uint64_t headroom = capacity > used ? capacity - used : 0;
+  const std::uint64_t reserve = support_reserve_frames();
+  if (headroom > reserve) headroom -= reserve;
+  else headroom = 0;
+  return std::min<std::uint64_t>(block_frames, headroom);
+}
+
+void Resampler::set_input_capacity_frames(std::uint64_t capacity) {
+  buffer_.set_capacity_frames(capacity);
+}
+
+std::uint64_t Resampler::admit_accepted(const AudioBlock& block, std::uint64_t offset,
+                                         std::uint64_t count) {
+  block.validate();
+  if (block.channels != buffer_.channels()) throw Error("audio block channel mismatch");
+  if (offset > block.frames || count > block.frames - offset)
+    throw Error("audio block admission range out of range");
+
+  const std::uint64_t wanted = count;
+  // Frame-metered partial admission: only whole frames that fit under the
+  // capacity and the reserved support windows are taken.
+  const std::uint64_t admitted = admission_room(wanted);
+  if (admitted != 0) {
+    // The buffer's own hard capacity gate is a backstop; the reserve-aware
+    // limit above is always no larger.
+    buffer_.append_range(block, offset, admitted, 0);
+  }
+  // Only admitted frames advance the input count; the rejected suffix is
+  // neither stored nor counted and remains available for retry.
+  metrics_.accepted_input_frames += admitted;
+  metrics_.rejected_input_frames += wanted - admitted;
+  return admitted;
+}
+
+std::uint64_t Resampler::push(const AudioBlock& block) {
   if (phase_ != StreamPhase::Accepting) throw Error("cannot push after flushing begins");
-  buffer_.append(block);
-  metrics_.accepted_input_frames += block.frames;
+  return admit_accepted(block, 0, block.frames);
+}
+
+std::uint64_t Resampler::push(const AudioBlock& block, std::uint64_t max_frames) {
+  if (phase_ != StreamPhase::Accepting) throw Error("cannot push after flushing begins");
+  return admit_accepted(block, 0, std::min<std::uint64_t>(max_frames, block.frames));
+}
+
+std::uint64_t Resampler::push_range(const AudioBlock& block, std::uint64_t offset_frame,
+                                   std::uint64_t frame_count) {
+  if (phase_ != StreamPhase::Accepting) throw Error("cannot push after flushing begins");
+  return admit_accepted(block, offset_frame, frame_count);
+}
+
+std::uint64_t Resampler::try_push(const AudioBlock& block) {
+  block.validate();
+  if (phase_ != StreamPhase::Accepting) return 0; // whole block rejected
+  return admit_accepted(block, 0, block.frames);
+}
+
+PushAdmission Resampler::admit(const AudioBlock& block) {
+  block.validate();
+  if (block.channels != buffer_.channels()) throw Error("audio block channel mismatch");
+  if (phase_ != StreamPhase::Accepting)
+    return PushAdmission{0, block.frames};
+  const std::uint64_t admitted = admit_accepted(block, 0, block.frames);
+  return PushAdmission{admitted, block.frames - admitted};
 }
 
 bool Resampler::can_emit() const {
@@ -90,4 +175,3 @@ StreamState Resampler::snapshot() const {
 }
 
 } // namespace rationalclock
-
