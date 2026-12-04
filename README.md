@@ -1,6 +1,8 @@
 # RationalClock
 
-RationalClock is a C++17 streaming sample-rate conversion engine for mono and multichannel audio. It keeps the next output position as an exact rational input-frame coordinate, selects a normalized windowed-sinc polyphase kernel, preserves per-channel history across arbitrary input chunks, and emits a deterministic FIR tail when the caller flushes the stream.
+RationalClock is a C++17 streaming sample-rate conversion engine for mono and multichannel audio. It keeps the next output position as an exact rational input-frame coordinate, selects a normalized windowed-sinc polyphase kernel and continuously interpolates it between adjacent phase rows, preserves per-channel history across arbitrary input chunks, and emits a deterministic FIR tail when the caller flushes the stream.
+
+The phase table is never quantized onto a single row: the exact rational fraction picks the two neighboring rows and blends them linearly. When the fraction reaches the last table row the blend wraps onto row 0 of the *next* input center, so fractions approaching 1 reach forward instead of snapping back. Each table row is normalized to unit DC gain, the window edges are exactly zero, and the wrapped blend therefore keeps DC gain at one for every fraction. Selection and weights come from integer rational arithmetic, so chunk and `pull` boundaries cannot change which kernel an output frame uses.
 
 The public API accepts planar or interleaved floating-point blocks. A stream can be snapshotted and resumed without changing its suffix, and its output rate can change without resetting the accumulated input position. The included WAV boundary intentionally supports little-endian PCM16 only; unsupported or malformed formats fail before they can alter stream state. `reference` contains a deliberately slow sample-by-sample path and frequency probes that are separate from the streaming scheduler.
 

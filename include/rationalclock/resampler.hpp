@@ -33,7 +33,8 @@ private:
   Metrics metrics_;
 
   bool can_emit() const;
-  float convolve(const Position& position, std::uint32_t channel);
+  float convolve(const std::vector<double>& coefficients, std::int64_t center,
+                 std::uint32_t channel);
   void release_history();
 };
 

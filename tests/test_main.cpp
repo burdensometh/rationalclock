@@ -37,10 +37,102 @@ void test_wav_roundtrip(){auto in=AudioBlock::interleaved(2,{-1,-.5f,0,.5f,1,.25
 void test_spectrum_and_alias(){auto tone=make_sine(1,4800,48000,{3000},.5);auto s=spectrum(tone.samples,48000,{3000,10000});CHECK(s[0].magnitude>.49&&s[0].magnitude<.51);CHECK(s[1].magnitude<1e-4);PolyphaseKernel down({},Rate{48000,16000});CHECK(down.response(.45)<.01);CHECK(down.response(.02)>.95);}
 
 void test_errors(){bool threw=false;try{Resampler r(2,{48000,44100});r.push(AudioBlock::interleaved(1,{0}));}catch(const Error&){threw=true;}CHECK(threw);threw=false;try{quantize_pcm16(NAN);}catch(const Error&){threw=true;}CHECK(threw);}
+
+double row_response(const std::vector<double>& row,double cycles){const int half=static_cast<int>(row.size()/2);constexpr double pi=3.14159265358979323846;double re=0,im=0;for(std::size_t i=0;i<row.size();++i){const double a=-2*pi*cycles*(static_cast<int>(i)-half);re+=row[i]*std::cos(a);im+=row[i]*std::sin(a);}return std::sqrt(re*re+im*im);}
+
+AudioBlock run_chunked(const AudioBlock& in,Rate rate,KernelSpec spec,std::size_t pull,const std::vector<std::uint64_t>& chunks){
+  Resampler r(in.channels,rate,spec);std::vector<float> all;std::uint64_t at=0;std::size_t k=0;
+  while(at<in.frames){auto n=std::min<std::uint64_t>(chunks[k++%chunks.size()],in.frames-at);std::vector<float> s;
+    for(std::uint64_t f=0;f<n;++f)for(std::uint32_t c=0;c<in.channels;++c)s.push_back(in.at(at+f,c));
+    r.push(AudioBlock::interleaved(in.channels,std::move(s)));auto b=r.pull(pull);
+    all.insert(all.end(),b.samples.begin(),b.samples.end());at+=n;}
+  r.begin_flush();int guard=0;while(!r.finished()){if(++guard>1000000)throw Error("drain guard");auto b=r.pull(pull);all.insert(all.end(),b.samples.begin(),b.samples.end());}
+  return AudioBlock::interleaved(in.channels,std::move(all));
+}
+
+// With few phases, a fraction near 1 must blend across the table boundary onto
+// the next input center instead of quantizing back onto the current center.
+void test_phase_interpolation_boundary(){
+  KernelSpec spec{31,4,0.94,WindowKind::Blackman};
+  PolyphaseKernel k(spec,{48000,44100});
+  auto near_one=k.locate(999999,1000000);
+  CHECK(near_one.base_index==3&&near_one.center_shift==1);
+  CHECK(near_one.weight>0.999&&near_one.weight<1.0);
+  auto zero=k.locate(0,1);CHECK(zero.base_index==0&&zero.center_shift==0&&zero.weight==0.0);
+  CHECK(k.locate(1,2).center_shift==0);
+  // Continuous across the boundary: the kernel just below frac=1 at center C and
+  // the one just above frac=0 at center C+1 weight identical physical samples.
+  const std::uint64_t D=1000000,eps=1;
+  auto left=k.blend(k.locate(D-eps,D)),right=k.blend(k.locate(eps,D));
+  double e=0;for(std::size_t i=1;i<left.size();++i)e=std::max(e,std::abs(left[i]-right[i-1]));
+  e=std::max(e,std::abs(left[0]));e=std::max(e,std::abs(right.back()));
+  CHECK(e<1e-5);
+  // Interpolation must be substantially closer to the fine-grid truth than quantization.
+  double quant_err=0,interp_err=0;
+  KernelSpec fine_spec{31,2048,0.94,WindowKind::Blackman};
+  PolyphaseKernel fine(fine_spec,{48000,44100});
+  for(std::uint64_t n=1;n<32;++n){auto q=k.phase(k.nearest_phase(n,32));auto b=k.blend(k.locate(n,32));auto truth=fine.phase(fine.nearest_phase(n,32));
+    for(std::size_t i=0;i<q.size();++i){quant_err=std::max(quant_err,std::abs(q[i]-truth[i]));interp_err=std::max(interp_err,std::abs(b[i]-truth[i]));}}
+  CHECK(interp_err<quant_err/10.0);
+}
+
+// Every interpolated kernel, including the wrapped boundary blend, has unit DC gain.
+void test_interpolated_dc_gain(){
+  for(auto window:{WindowKind::Hann,WindowKind::Blackman}){
+    KernelSpec spec{23,3,0.9,window};
+    PolyphaseKernel k(spec,{48000,16000});
+    for(std::uint64_t d=2;d<=257;d+=7)for(std::uint64_t n=0;n<d;++n){
+      auto row=k.blend(k.locate(n,d));double sum=0;for(double v:row)sum+=v;
+      CHECK(std::abs(sum-1.0)<1e-12);}
+    for(std::uint32_t p=0;p<3;++p){double sum=0;for(double v:k.phase(p))sum+=v;CHECK(std::abs(sum-1.0)<1e-13);}
+  }
+}
+
+// Interpolation must not let the downsampling stopband leave the original spec.
+void test_interpolated_stopband(){
+  KernelSpec spec{31,8,0.94,WindowKind::Blackman};
+  PolyphaseKernel k(spec,{48000,16000});
+  double worst_designed=0,worst_blend=0,passband_dev=0;
+  for(std::uint32_t p=0;p<8;++p)worst_designed=std::max(worst_designed,k.response(0.45));
+  for(std::uint64_t n=0;n<64;++n){auto row=k.blend(k.locate(n,64));
+    worst_blend=std::max(worst_blend,row_response(row,0.45));
+    passband_dev=std::max(passband_dev,std::abs(1.0-row_response(row,0.02)));}
+  CHECK(worst_designed<0.01);CHECK(worst_blend<0.01);CHECK(passband_dev<0.05);
+}
+
+// Chunk and pull-size boundaries cannot change kernel selection: every schedule
+// produces sample-identical counts and waveforms, matching the slow reference.
+void test_low_phase_chunk_invariance(){
+  auto in=make_sine(2,500,48000,{1100,7300});
+  KernelSpec spec{21,4,0.94,WindowKind::Blackman};Rate rate{48000,44100};
+  auto a=run_chunked(in,rate,spec,1,{1,2,3});
+  auto b=run_chunked(in,rate,spec,64,{128});
+  auto c=run_chunked(in,rate,spec,7,{5,11,29,2});
+  auto ref=slow_reference(in,rate,spec,true);
+  CHECK(a.frames==b.frames&&b.frames==c.frames&&c.frames==ref.frames);
+  CHECK(max_abs_error(a,b)==0.0);CHECK(max_abs_error(a,c)==0.0);
+  CHECK(max_abs_error(a,ref)<1e-6);
+}
+
+// Snapshot/resume stays sample-identical when the resumed stream hits a boundary wrap.
+void test_low_phase_snapshot(){
+  auto in=make_sine(1,300,48000,{991});
+  KernelSpec spec{15,4,0.9,WindowKind::Hann};Rate rate{48000,44100};
+  Resampler full(1,rate,spec);full.push(in);full.begin_flush();auto expected=collect(full);
+  Resampler r(1,rate,spec);
+  r.push(AudioBlock::interleaved(1,std::vector<float>(in.samples.begin(),in.samples.begin()+140)));
+  auto prefix=r.pull(23);
+  Resampler restored(decode_state(encode_state_v2(r.snapshot())));
+  restored.push(AudioBlock::interleaved(1,std::vector<float>(in.samples.begin()+140,in.samples.end())));
+  restored.begin_flush();auto suffix=collect(restored);
+  std::vector<float> joined=prefix.samples;joined.insert(joined.end(),suffix.samples.begin(),suffix.samples.end());
+  auto actual=AudioBlock::interleaved(1,std::move(joined));
+  CHECK(actual.frames==expected.frames);CHECK(max_abs_error(actual,expected)==0.0);
+}
 }
 
 int main(){
-  std::vector<std::pair<std::string,std::function<void()>>> tests={{"chunk_reference",test_chunk_reference},{"layout_equivalence",test_layout_equivalence},{"snapshot_resume",test_snapshot_resume},{"flush_idempotent",test_flush_idempotent},{"rate_switch_continuity",test_rate_switch_continuity},{"v1_migration",test_v1_migration},{"wav_roundtrip",test_wav_roundtrip},{"spectrum_alias",test_spectrum_and_alias},{"errors",test_errors}};
+  std::vector<std::pair<std::string,std::function<void()>>> tests={{"chunk_reference",test_chunk_reference},{"layout_equivalence",test_layout_equivalence},{"snapshot_resume",test_snapshot_resume},{"flush_idempotent",test_flush_idempotent},{"rate_switch_continuity",test_rate_switch_continuity},{"v1_migration",test_v1_migration},{"wav_roundtrip",test_wav_roundtrip},{"spectrum_alias",test_spectrum_and_alias},{"errors",test_errors},{"phase_interpolation_boundary",test_phase_interpolation_boundary},{"interpolated_dc_gain",test_interpolated_dc_gain},{"interpolated_stopband",test_interpolated_stopband},{"low_phase_chunk_invariance",test_low_phase_chunk_invariance},{"low_phase_snapshot",test_low_phase_snapshot}};
   for(auto& t:tests){try{t.second();std::cout<<"ok "<<t.first<<"\n";}catch(const std::exception&e){std::cerr<<"EXCEPTION "<<t.first<<": "<<e.what()<<"\n";++failures;}}
   if(failures){std::cerr<<failures<<" checks failed\n";return 1;}std::cout<<tests.size()<<" tests passed\n";return 0;
 }

@@ -76,6 +76,50 @@ std::uint32_t PolyphaseKernel::nearest_phase(std::uint64_t numerator,
   return static_cast<std::uint32_t>(p);
 }
 
+PhaseSample PolyphaseKernel::locate(std::uint64_t numerator,
+                                    std::uint64_t denominator) const {
+  if (denominator == 0 || numerator >= denominator) throw Error("invalid fractional position");
+  using Wide = unsigned __int128;
+  // q = frac * phases, kept as an exact rational so chunk boundaries cannot
+  // change which rows are selected or the blending weight.
+  Wide scaled_num = static_cast<Wide>(numerator) * spec_.phases;
+  const auto base = static_cast<std::uint64_t>(scaled_num / denominator);
+  Wide remainder = scaled_num - static_cast<Wide>(base) * denominator;
+  PhaseSample out;
+  out.weight = static_cast<double>(remainder) / static_cast<double>(denominator);
+  out.base_index = static_cast<std::uint32_t>(base);
+  // At the last table row the following row does not exist on this center:
+  // it is row 0 of the next input center (the fraction never reaches 1, so the
+  // blend weight stays strictly below 1).
+  out.center_shift = (base + 1 >= spec_.phases) ? 1u : 0u;
+  return out;
+}
+
+std::vector<double> PolyphaseKernel::blend(const PhaseSample& sample) const {
+  if (sample.base_index >= table_.size() || sample.weight < 0.0 ||
+      sample.weight >= 1.0 || (sample.center_shift != 0 && sample.center_shift != 1)) {
+    throw Error("invalid phase sample");
+  }
+  const auto taps = spec_.taps;
+  const auto& low = table_[sample.base_index];
+  std::vector<double> out(taps);
+  const double w = sample.weight;
+  if (sample.center_shift == 0) {
+    const auto& high = table_[sample.base_index + 1];
+    for (std::uint32_t i = 0; i < taps; ++i)
+      out[i] = low[i] + w * (high[i] - low[i]);
+  } else {
+    // The limiting kernel at frac -> 1 is the row-0 shape evaluated one input
+    // center later: h(i-half-1) = row0[i-1]. Row 0's last tap is the
+    // zero-valued window edge, so the wrapped vector still sums to one.
+    for (std::uint32_t i = 0; i < taps; ++i) {
+      const double high = (i > 0) ? table_[0][i - 1] : 0.0;
+      out[i] = low[i] + w * (high - low[i]);
+    }
+  }
+  return out;
+}
+
 double PolyphaseKernel::response(double cycles) const {
   const auto& row = table_[0];
   const int half = static_cast<int>(spec_.taps / 2);

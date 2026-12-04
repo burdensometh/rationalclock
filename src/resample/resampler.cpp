@@ -26,18 +26,21 @@ void Resampler::push(const AudioBlock& block) {
 bool Resampler::can_emit() const {
   if (phase_ == StreamPhase::Finished) return false;
   const auto p = timeline_.position();
+  const auto sample = kernel_.locate(p.fraction_num, p.fraction_den);
+  // The interpolated kernel is centered on this frame; a table-boundary wrap
+  // moves the center one input frame forward.
+  const auto center = p.frame + static_cast<std::int64_t>(sample.center_shift);
   const auto half = static_cast<std::int64_t>(kernel_.spec().taps / 2);
-  if (phase_ == StreamPhase::Accepting) return p.frame + half < buffer_.end_frame();
-  return p.frame - half < static_cast<std::int64_t>(buffer_.committed_frames());
+  if (phase_ == StreamPhase::Accepting) return center + half < buffer_.end_frame();
+  return center - half < static_cast<std::int64_t>(buffer_.committed_frames());
 }
 
-float Resampler::convolve(const Position& p, std::uint32_t channel) {
-  const auto phase_index = kernel_.nearest_phase(p.fraction_num, p.fraction_den);
-  const auto& coefficients = kernel_.phase(phase_index);
+float Resampler::convolve(const std::vector<double>& coefficients,
+                          std::int64_t center, std::uint32_t channel) {
   const auto half = static_cast<std::int64_t>(coefficients.size() / 2);
   double sum = 0.0;
   for (std::size_t i = 0; i < coefficients.size(); ++i) {
-    const auto frame = p.frame + static_cast<std::int64_t>(i) - half;
+    const auto frame = center + static_cast<std::int64_t>(i) - half;
     sum += static_cast<double>(buffer_.sample(frame, channel)) * coefficients[i];
   }
   metrics_.convolution_samples += coefficients.size();
@@ -60,7 +63,11 @@ AudioBlock Resampler::pull(std::size_t max_frames) {
   std::size_t made = 0;
   while (made < max_frames && can_emit()) {
     const auto p = timeline_.position();
-    for (std::uint32_t c = 0; c < buffer_.channels(); ++c) out.push_back(convolve(p, c));
+    const auto sample = kernel_.locate(p.fraction_num, p.fraction_den);
+    const auto coefficients = kernel_.blend(sample);
+    const auto center = p.frame + static_cast<std::int64_t>(sample.center_shift);
+    for (std::uint32_t c = 0; c < buffer_.channels(); ++c)
+      out.push_back(convolve(coefficients, center, c));
     timeline_.advance();
     ++emitted_frames_; ++made;
     release_history();
